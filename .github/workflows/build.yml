@@ -1,0 +1,57 @@
+name: Build APK from zip
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [main, master]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+      KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unzip project
+        run: |
+          ZIP=$(ls *.zip | head -1)
+          echo "zip: $ZIP"
+          unzip -q "$ZIP" -d _p
+          DIR=$(find _p -maxdepth 3 -name capacitor.config.json -printf '%h\n' | head -1)
+          echo "project dir: $DIR"
+          echo "PROJ=$DIR" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Prepare project
+        working-directory: ${{ env.PROJ }}
+        run: bash setup.sh
+      - name: Debug APKs
+        working-directory: ${{ env.PROJ }}/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleMyketDebug assembleBazaarDebug
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cp app/build/outputs/apk/myket/debug/app-myket-debug.apk "$GITHUB_WORKSPACE/out/myket-debug.apk"
+          cp app/build/outputs/apk/bazaar/debug/app-bazaar-debug.apk "$GITHUB_WORKSPACE/out/bazaar-debug.apk"
+      - name: Signed release APKs
+        if: env.KEYSTORE_B64 != ''
+        working-directory: ${{ env.PROJ }}/android
+        run: |
+          ./gradlew assembleMyketRelease assembleBazaarRelease
+          echo "$KEYSTORE_B64" | base64 -d > "$GITHUB_WORKSPACE/release.jks"
+          BT=$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)
+          for S in myket bazaar; do
+            "$ANDROID_HOME/build-tools/$BT/zipalign" -p -f 4 app/build/outputs/apk/$S/release/app-$S-release-unsigned.apk "$GITHUB_WORKSPACE/aligned-$S.apk"
+            "$ANDROID_HOME/build-tools/$BT/apksigner" sign --ks "$GITHUB_WORKSPACE/release.jks" --ks-pass "pass:$KS_PASS" --ks-key-alias "$KEY_ALIAS" --key-pass "pass:$KS_PASS" --out "$GITHUB_WORKSPACE/out/$S-release.apk" "$GITHUB_WORKSPACE/aligned-$S.apk"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apks
+          path: out/*.apk
+          
